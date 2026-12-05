@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from odoo.tests import TransactionCase, tagged
 
-from ..models.firmenbuch_client import FirmenbuchClient, annual_figures, format_fnr, normalize_fnr
+from ..models.firmenbuch_client import FirmenbuchClient, FirmenbuchError, annual_figures, format_fnr, normalize_fnr
 
 ENV = ('<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"><env:Header/><env:Body>%s</env:Body>'
        '</env:Envelope>')
@@ -99,7 +99,7 @@ class FakeService:
         self.extract = extract()
         self.calls = []
 
-    def __call__(self, client, body):
+    def __call__(self, client, body, timeout=None):
         self.calls.append(body)
         if "SUCHEFIRMAREQUEST" in body:
             xml = SEARCH
@@ -168,6 +168,23 @@ class TestFirmenbuch(TransactionCase):
         with patch.object(FirmenbuchClient, "_call", return_value=resp):
             out = FirmenbuchClient("k").changes(date(2026, 11, 1), date(2026, 11, 1), documents=True)
         self.assertEqual([c["fnr"] for c in out], ["250723"])
+
+    def test_changes_respect_the_deadline(self):
+        import time
+        seen = []
+
+        def fake(client, body, timeout=None):
+            seen.append(timeout)
+            return FirmenbuchClient._parse((ENV % (
+                '<ns1:VERAENDERUNGENFIRMARESPONSE xmlns:ns1="ns://x"/>')).encode())
+        with patch.object(FirmenbuchClient, "_call", new=fake):
+            client = FirmenbuchClient("k", timeout=30)
+            client.changes(date(2026, 11, 1), date(2026, 11, 20), deadline=time.monotonic() + 12)
+            self.assertEqual(len(seen), 3)
+            self.assertTrue(all(0 < t <= 12 for t in seen), seen)
+            with self.assertRaises(FirmenbuchError):  # no time left: no request is started
+                client.changes(date(2026, 11, 1), date(2026, 11, 20), deadline=time.monotonic() + 2)
+        self.assertEqual(len(seen), 3)
 
     def test_annual_figures(self):
         f = annual_figures(ACCOUNTS)

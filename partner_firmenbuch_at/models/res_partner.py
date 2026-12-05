@@ -775,7 +775,7 @@ class ResPartner(models.Model):
         key = P + "monitor_job"
         state = load_state(self.env, key)
         if state is None:
-            state = self._fb_monitor_start()
+            state = self._fb_monitor_start(deadline)
             if state is None:
                 return
         if time.monotonic() >= deadline:
@@ -789,7 +789,7 @@ class ResPartner(models.Model):
         job_progress(self.env, 1, remaining=1 if more else 0)
 
     @api.model
-    def _fb_monitor_start(self):
+    def _fb_monitor_start(self, deadline=None):
         """Register changes since the last run -> state of a new daily cycle (``None`` on an authentication error)."""
         ICP = self.env["ir.config_parameter"].sudo()
         client = self._fb_client()
@@ -797,10 +797,14 @@ class ResPartner(models.Model):
         last = fields.Date.to_date(ICP.get_param(P + "last_monitor") or "") or today - timedelta(days=1)
         start = max(last, today - timedelta(days=30))
         try:
-            changed = {c["fnr"] for c in client.changes(start, today)}
-            docs = {c["fnr"] for c in client.changes(start, today, documents=True)}
+            changed = {c["fnr"] for c in client.changes(start, today, deadline=deadline)}
+            docs = {c["fnr"] for c in client.changes(start, today, documents=True, deadline=deadline)}
         except FirmenbuchAuthError as e:
             _logger.warning("Business register: %s", e)
+            return None
+        except FirmenbuchError as e:
+            # slow or unreachable register: stop within this run (a killed cron worker costs more than a retry)
+            _logger.info("Business register: changes not loaded, next run tries again: %s", e)
             return None
         partners = self.search([("fb_fnr", "in", list(changed | docs)), ("is_company", "=", True),
                                 ("parent_id", "=", False)])

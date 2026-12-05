@@ -89,6 +89,9 @@ def _code_text(el, name):
     return "", ""
 
 
+MIN_REQUEST_SECONDS = 5
+
+
 class FirmenbuchClient:
     def __init__(self, api_key, timeout=30, endpoint=None, pause=0.3):
         self.api_key = (api_key or "").strip()
@@ -98,7 +101,7 @@ class FirmenbuchClient:
         self._last = 0.0
 
     # ------------------------------------------------------------ transport
-    def _call(self, body):
+    def _call(self, body, timeout=None):
         if not self.api_key:
             raise FirmenbuchAuthError("No API key for the Austrian business register is configured.")
         wait = self._last + self.pause - time.monotonic()
@@ -107,7 +110,7 @@ class FirmenbuchClient:
         env = ('<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="%s"><soap:Header/>'
                "<soap:Body>%s</soap:Body></soap:Envelope>" % (SOAP12, body))
         try:
-            r = requests.post(self.endpoint, data=env.encode("utf-8"), timeout=self.timeout, headers={
+            r = requests.post(self.endpoint, data=env.encode("utf-8"), timeout=timeout or self.timeout, headers={
                 "Content-Type": "application/soap+xml;charset=UTF-8", "X-API-KEY": self.api_key})
         except requests.RequestException as e:
             raise FirmenbuchError("Connection to the business register failed: %s" % e) from e
@@ -176,16 +179,24 @@ class FirmenbuchClient:
         content = _text(res, "CONTENT")
         return _text(res, "CONTENTTYPE"), base64.b64decode(content) if content else b""
 
-    def changes(self, date_from, date_to, documents=False):
-        """Companies (or documents) changed between two dates; split into 7-day requests as required."""
+    def changes(self, date_from, date_to, documents=False, deadline=None):
+        """Companies (or documents) changed between two dates; split into 7-day requests as required.
+
+        ``deadline`` (time.monotonic) keeps a slow register from using up the cron process: every request gets at
+        most the time that is left, and no request starts when less than ``MIN_REQUEST_SECONDS`` remain."""
         out, d = [], date_from
         while d <= date_to:
+            timeout = None
+            if deadline is not None:
+                timeout = min(self.timeout, deadline - time.monotonic())
+                if timeout < MIN_REQUEST_SECONDS:
+                    raise FirmenbuchError("Not enough time left in this run to ask the business register again.")
             e = min(d + timedelta(days=6), date_to)
             kind = "Urkunde" if documents else "Firma"
             body = ('<ver:VERAENDERUNGEN{K}REQUEST xmlns:ver="{ns}/Veraenderungen{k}Request">'
                     "<ver:VON>{a}</ver:VON><ver:BIS>{b}</ver:BIS></ver:VERAENDERUNGEN{K}REQUEST>").format(
                         K=kind.upper(), k=kind, ns=NS, a=d.isoformat(), b=e.isoformat())
-            res = self._call(body)
+            res = self._call(body, timeout=timeout)
             for v in res.iter():
                 if _tag(v) not in ("VERAENDERUNG", "ERGEBNIS"):
                     continue

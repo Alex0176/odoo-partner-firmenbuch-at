@@ -58,11 +58,15 @@ class TestMonitorPortions(TransactionCase):
         p = self._company("Eins GmbH")
         ICP = self.env["ir.config_parameter"].sudo()
         ICP.set_param("partner_firmenbuch_at.last_monitor", "")
-        with patch(RP + "job_deadline", PAST), patch(RP + "job_progress") as progress:
+        with patch(RP + "job_deadline", PAST), patch(RP + "job_progress"):
             P._cron_fb_monitor()
-        progress.assert_called_with(self.env, 0, remaining=1)
-        self.assertTrue(ICP.get_param("partner_firmenbuch_at.monitor_job"), "the cycle must be remembered")
+        # no time left to ask the register: nothing is started, nothing is lost, the next call begins the cycle
+        self.assertFalse(ICP.get_param("partner_firmenbuch_at.monitor_job"))
         self.assertFalse(p.fb_last_check)
+        with patch(RP + "job_deadline", lambda env, seconds=0: time.monotonic() + 30), \
+                patch(RP + "job_progress"), patch.object(P.__class__, "_fb_monitor_step", return_value=True):
+            P._cron_fb_monitor()
+        self.assertTrue(ICP.get_param("partner_firmenbuch_at.monitor_job"), "the cycle must be remembered")
         with patch(RP + "job_deadline", FUTURE), patch(RP + "job_progress") as progress:
             P._cron_fb_monitor()
         progress.assert_called_with(self.env, 1, remaining=0)
