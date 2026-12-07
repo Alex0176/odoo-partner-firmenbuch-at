@@ -150,3 +150,43 @@ class TestBevPortions(TransactionCase):
         progress = self._update(FUTURE)
         progress.assert_called_with(self.env, 1, remaining=0)
         self.assertFalse(self.ICP.get_param("partner_firmenbuch_at.bev_job"))
+
+
+@tagged("post_install", "-at_install")
+class TestRoundBudget(TransactionCase):
+    """The limit of the cron worker counts for all jobs of a round together."""
+
+    def setUp(self):
+        super().setUp()
+        from ..models import cron_budget
+        self.cb = cron_budget
+        self.addCleanup(cron_budget._round.update, key=None, start=None)
+
+    def _in_round(self, cron_cr):
+        def _process_jobs_loop(cron_cr):
+            self.cb.note_round()
+        _process_jobs_loop(cron_cr)
+
+    def test_a_job_late_in_the_round_gets_less_time(self):
+        env = self.env(context={"cron_end_time": time.monotonic() + 10})
+        self._in_round(object())
+        self.cb._round["start"] -= 60  # other jobs of the round took a minute
+        left = self.cb.job_deadline(env) - time.monotonic()
+        self.assertLess(left, self.cb.ROUND_SECONDS - 59)
+        self.assertGreater(left, self.cb.ROUND_SECONDS - 62)
+
+    def test_same_round_keeps_its_start_new_round_resets(self):
+        cur = object()
+        self._in_round(cur)
+        start = self.cb._round["start"]
+        self._in_round(cur)
+        self.assertEqual(self.cb._round["start"], start)
+        self.cb._round["start"] -= 60
+        self._in_round(object())
+        self.assertGreater(self.cb._round["start"], start - 1)
+
+    def test_without_a_round_the_job_budget_alone_counts(self):
+        self.cb.note_round()
+        env = self.env(context={"cron_end_time": time.monotonic() + 10})
+        left = self.cb.job_deadline(env) - time.monotonic()
+        self.assertGreater(left, self.cb.JOB_SECONDS - 2)
